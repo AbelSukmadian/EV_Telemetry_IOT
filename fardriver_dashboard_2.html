@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fardriver & ANT BMS Dashboard</title>
+<style>
+  :root {
+    --bg:#f5f6f8; --card:#ffffff; --text:#1b1f24; --muted:#6b7280;
+    --border:#e2e5ea; --accent:#2563eb; --ok:#16a34a; --bad:#dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#0f1318; --card:#171c23; --text:#e6e9ee; --muted:#8b94a3;
+      --border:#262d37; --accent:#60a5fa; --ok:#4ade80; --bad:#f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  h2.section-title { font-size:16px; margin:20px 0 10px; color:var(--accent); border-bottom:1px solid var(--border); padding-bottom:6px; }
+  
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
+  .pill { padding:4px 10px; border-radius:999px; border:1px solid var(--border);
+          background:var(--card); font-size:13px; color:var(--muted); }
+  .pill.on  { color:var(--ok);  border-color:var(--ok); }
+  .pill.off { color:var(--bad); border-color:var(--bad); }
+  
+  details { background:var(--card); border:1px solid var(--border); border-radius:10px;
+            padding:10px 14px; margin-bottom:12px; }
+  summary { cursor:pointer; font-weight:600; }
+  .form { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; margin-top:10px; }
+  label { font-size:12px; color:var(--muted); display:block; margin-bottom:3px; }
+  input, select { width:100%; padding:7px 9px; border-radius:7px; border:1px solid var(--border);
+                  background:var(--bg); color:var(--text); font-size:14px; }
+  button { padding:8px 14px; border-radius:7px; border:1px solid var(--accent);
+           background:var(--accent); color:#fff; font-size:14px; cursor:pointer; }
+  button.secondary { background:transparent; color:var(--accent); }
+  #msg { font-size:13px; color:var(--muted); margin-left:6px; }
+  
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:10px; margin-bottom:14px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:10px 12px; }
+  .card .k { font-size:12px; color:var(--muted); }
+  .card .v { font-size:24px; font-weight:600; margin-top:2px; }
+  .card .u { font-size:12px; color:var(--muted); font-weight:400; }
+  
+  /* GRID UNTUK SEL BATERAI */
+  .cells-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(70px,1fr)); gap:6px; margin-top:8px;}
+  .cell-box { background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:6px; text-align:center; }
+  .cell-box .idx { font-size:10px; color:var(--muted); margin-bottom:2px; }
+  .cell-box .val { font-size:13px; font-weight:600; color:var(--text); }
+  
+  .charts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr)); gap:12px; }
+  .chartbox { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:10px 12px; min-width:0; }
+  .chartbox.full { grid-column: 1 / -1; }
+  .chartbox h2 { font-size:14px; margin:0 0 6px; color:var(--muted); font-weight:600; }
+  .chartwrap { position:relative; height:230px; width:100%; overflow:hidden; }
+</style>
+</head>
+<body>
+
+<h1>EV Telemetry Dashboard</h1>
+
+<div class="row">
+  <span class="pill off" id="p-broker">Broker: terputus</span>
+  <span class="pill" id="p-dev">ESP32: -</span>
+  <span class="pill" id="p-can">CAN Bus: -</span>
+  <span class="pill" id="p-ble">BLE Fardriver: -</span>
+</div>
+
+<details open>
+  <summary>Koneksi &amp; Pengaturan</summary>
+  <div class="form">
+    <div><label>Host broker (EMQX Cloud)</label><input id="host" placeholder="xxxxxxxx.emqxsl.com"></div>
+    <div><label>Port WebSocket (TLS)</label><input id="port" value="8084"></div>
+    <div><label>Username (subscribe-only)</label><input id="user" autocomplete="off"></div>
+    <div><label>Password</label><input id="pass" type="password" autocomplete="off"></div>
+    <div><label>Awalan topik</label><input id="topic" value="fardriver"></div>
+    <div><label>Rentang grafik</label>
+      <select id="win">
+        <option value="60">1 menit</option>
+        <option value="300" selected>5 menit</option>
+        <option value="900">15 menit</option>
+      </select>
+    </div>
+  </div>
+  <div class="row" style="margin-top:12px; margin-bottom:0">
+    <button id="btn-connect">Hubungkan</button>
+    <button id="btn-disconnect" class="secondary">Putuskan</button>
+    <button id="btn-csv" class="secondary">Unduh CSV</button>
+    <span id="msg"></span>
+  </div>
+</details>
+
+<!-- DATA FARDRIVER -->
+<h2 class="section-title">Data Inverter Fardriver</h2>
+<div class="cards">
+  <div class="card"><div class="k">Kecepatan</div><div class="v" id="c-spd">-<span class="u"> km/h</span></div></div>
+  <div class="card"><div class="k">RPM</div><div class="v" id="c-rpm">-</div></div>
+  <div class="card"><div class="k">Tegangan (Inverter)</div><div class="v" id="c-v">-<span class="u"> V</span></div></div>
+  <div class="card"><div class="k">Arus (Inverter)</div><div class="v" id="c-a">-<span class="u"> A</span></div></div>
+  <div class="card"><div class="k">Temp Controller</div><div class="v" id="c-tc">-<span class="u"> °C</span></div></div>
+  <div class="card"><div class="k">Temp Motor</div><div class="v" id="c-tm">-<span class="u"> °C</span></div></div>
+  <div class="card"><div class="k">Gear</div><div class="v" id="c-gear">-</div></div>
+  <div class="card"><div class="k">Relay Precharge</div><div class="v" id="c-relay" style="font-size:18px">-</div></div>
+</div>
+
+<!-- DATA ANT BMS -->
+<h2 class="section-title">Data Baterai (ANT BMS)</h2>
+<div class="cards">
+  <div class="card"><div class="k">Tegangan Pack</div><div class="v" id="c-bms-v">-<span class="u"> V</span></div></div>
+  <div class="card"><div class="k">Arus Baterai</div><div class="v" id="c-bms-a">-<span class="u"> A</span></div></div>
+  <div class="card"><div class="k">Kapasitas (SOC)</div><div class="v" id="c-bms-soc">-<span class="u"> %</span></div></div>
+  <div class="card"><div class="k">Temp Mosfet</div><div class="v" id="c-bms-tm">-<span class="u"> °C</span></div></div>
+  <div class="card"><div class="k">Temp Sensor 1</div><div class="v" id="c-bms-t1">-<span class="u"> °C</span></div></div>
+  <div class="card"><div class="k">Temp Sensor 2</div><div class="v" id="c-bms-t2">-<span class="u"> °C</span></div></div>
+</div>
+
+<!-- VISUALISASI SEL BATERAI -->
+<div class="chartbox full" style="margin-bottom:14px;">
+  <h2>Tegangan Individu Sel Baterai</h2>
+  <div class="cells-grid" id="bms-cells">
+    <div style="font-size:12px; color:var(--muted); padding:10px;">Menunggu data sel baterai...</div>
+  </div>
+</div>
+
+<!-- GRAFIK -->
+<div class="charts">
+  <div class="chartbox"><h2>Kecepatan &amp; RPM</h2><div class="chartwrap"><canvas id="ch1"></canvas></div></div>
+  <div class="chartbox"><h2>Teg. &amp; Arus Inverter</h2><div class="chartwrap"><canvas id="ch2"></canvas></div></div>
+  <div class="chartbox"><h2>Teg. &amp; Arus Baterai</h2><div class="chartwrap"><canvas id="ch5"></canvas></div></div>
+  <div class="chartbox"><h2>Suhu Penggerak</h2><div class="chartwrap"><canvas id="ch3"></canvas></div></div>
+  <div class="chartbox"><h2>Suhu Baterai</h2><div class="chartwrap"><canvas id="ch6"></canvas></div></div>
+  <div class="chartbox"><h2>SOC &amp; HV Fardriver</h2><div class="chartwrap"><canvas id="ch4"></canvas></div></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const KEEP_SEC = 900;              
+const buf = [];                    
+let client = null;
+
+// Batas warna tegangan sel (merah jika di luar batas). Sesuaikan dengan jenis baterai:
+// Li-ion NMC sekitar 3.0 - 4.2 V, LiFePO4 sekitar 2.5 - 3.65 V
+const CELL_MIN_V = 3.0;
+const CELL_MAX_V = 4.2;
+let lastCells = [];                // tegangan sel terakhir (mV), datang tiap 3 detik dari topik /cells
+
+// ---------- Penyimpanan Kredensial ----------
+const FIELDS = ['host', 'port', 'user', 'pass', 'topic', 'win'];
+try {
+  FIELDS.forEach(k => { const v = localStorage.getItem('fd_' + k); if (v !== null) $(k).value = v; });
+} catch (e) {}
+function saveSettings() {
+  try { FIELDS.forEach(k => localStorage.setItem('fd_' + k, $(k).value)); } catch (e) {}
+}
+
+// ---------- Grafik Chart.js ----------
+const css = getComputedStyle(document.documentElement);
+Chart.defaults.color = css.getPropertyValue('--muted').trim();
+Chart.defaults.borderColor = css.getPropertyValue('--border').trim();
+
+function makeChart(id, sets) {
+  const chart = new Chart($(id), {
+    type: 'line',
+    data: {
+      labels: [],
+      datasets: sets.map(s => ({
+        label: s.label, data: [], borderColor: s.color, backgroundColor: s.color,
+        yAxisID: s.axis || 'y', pointRadius: 0, borderWidth: 1.8, tension: 0.2, spanGaps: true
+      }))
+    },
+    options: {
+      animation: false, responsive: true, maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { labels: { boxWidth: 10 } } },
+      scales: {
+        x:  { ticks: { maxTicksLimit: 6 }, grid: { display: false } },
+        y:  { position: 'left',  grace: '10%', afterFit: sc => { sc.width = 46; } },
+        y1: { position: 'right', grace: '10%', afterFit: sc => { sc.width = 46; },
+              display: sets.some(s => s.axis === 'y1'), grid: { drawOnChartArea: false } }
+      }
+    }
+  });
+  chart.keys = sets.map(s => s.key);
+  return chart;
+}
+
+// Menambahkan grafik baru untuk BMS
+const charts = [
+  makeChart('ch1', [{key:'spd', label:'Speed (km/h)', color:'#2563eb'},
+                    {key:'rpm', label:'RPM', color:'#f59e0b', axis:'y1'}]),
+  makeChart('ch2', [{key:'v', label:'Inv Vol (V)', color:'#16a34a'},
+                    {key:'a', label:'Inv Cur (A)', color:'#dc2626', axis:'y1'}]),
+  makeChart('ch5', [{key:'bms_v', label:'BMS Vol (V)', color:'#10b981'},
+                    {key:'bms_a', label:'BMS Cur (A)', color:'#f43f5e', axis:'y1'}]),
+  makeChart('ch3', [{key:'tc', label:'Controller (°C)', color:'#a855f7'},
+                    {key:'tm', label:'Motor (°C)', color:'#ea580c'}]),
+  makeChart('ch6', [{key:'bms_tm', label:'Mosfet (°C)', color:'#8b5cf6'},
+                    {key:'bms_t1', label:'Temp 1 (°C)', color:'#f97316'},
+                    {key:'bms_t2', label:'Temp 2 (°C)', color:'#0ea5e9'}]),
+  makeChart('ch4', [{key:'soc', label:'SOC BMS (%)', color:'#65a30d'},
+                    {key:'hv', label:'Inv HV (V)', color:'#0891b2', axis:'y1'}])
+];
+
+function render() {
+  const from = Date.now() - (+$('win').value) * 1000;   
+  let view = buf.filter(r => r.ms >= from);
+  const step = Math.ceil(view.length / 300);            // maksimal sekitar 300 titik per grafik
+  if (step > 1) view = view.filter((r, i) => i % step === 0);
+  const labels = view.map(r => r.t);
+  charts.forEach(c => {
+    c.data.labels = labels;
+    c.keys.forEach((k, i) => { c.data.datasets[i].data = view.map(r => r[k]); });
+    c.update('none');
+  });
+}
+
+// ---------- Update Antarmuka ----------
+function pill(id, text, state) {
+  const el = $(id);
+  el.textContent = text;
+  el.className = 'pill' + (state === true ? ' on' : state === false ? ' off' : '');
+}
+function setCard(id, val, digits, unit) {
+  const el = $(id);
+  const u = unit ? `<span class="u"> ${unit}</span>` : '';
+  const html = (val === null || val === undefined) ? '-' : (digits === null ? val : val.toFixed(digits)) + u;
+  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+}
+
+const RELAY = ['IDLE', 'PRECHARGE', 'SELESAI'];
+
+// Menampilkan tegangan tiap sel (data dari topik /cells)
+function renderCells() {
+  const box = $('bms-cells');
+  if (lastCells.length === 0) {
+    box.innerHTML = '<div style="font-size:12px; color:var(--muted); padding:10px;">Menunggu data sel baterai...</div>';
+    return;
+  }
+  if (box.children.length !== lastCells.length) {            // jumlah sel berubah -> bangun sekali
+    box.innerHTML = '';
+    lastCells.forEach((mv, i) => {
+      const div = document.createElement('div');
+      div.className = 'cell-box';
+      div.innerHTML = `<div class="idx">Sel ${i+1}</div><div class="val"></div>`;
+      box.appendChild(div);
+    });
+  }
+  lastCells.forEach((mv, i) => {                               // setelah itu hanya ubah teksnya
+    const v = mv / 1000;
+    const warn = mv > 0 && (v < CELL_MIN_V || v > CELL_MAX_V);   // sel bernilai 0 = belum diterima
+    const val = box.children[i].querySelector('.val');
+    val.textContent = mv > 0 ? v.toFixed(3) + ' V' : '-';
+    val.style.color = warn ? 'var(--bad)' : '';
+  });
+}
+
+function onData(d) {
+  const fdOk  = !!d.fd;                    // node Fardriver sedang mengirim data
+  const bmsOk = !!d.bms;                   // node BMS sedang mengirim data
+  const preOk = !!d.pre;                   // node precharge (HV & relay) sedang mengirim data
+  const live  = fdOk;         // BLE Fardriver juga hidup         
+  const x = (v, ok) => ok && v !== undefined ? v : null;      
+
+  // Memasukkan parameter Fardriver dan BMS ke memori
+  const rec = {
+    t: new Date().toLocaleTimeString('id-ID', { hour12: false }),
+    iso: new Date().toISOString(), ms: Date.now(),
+    
+    // Fardriver
+    spd: x(d.spd, live), rpm: x(d.rpm, live), v: x(d.v, live), a: x(d.a, live),
+    tc: x(d.tc, live), tm: x(d.tm, live), hv: x(d.hv, preOk), gear: x(d.gear, live), relay: x(d.relay, preOk),
+    
+    // BMS
+    bms_v: x(d.bms_v, bmsOk), bms_a: x(d.bms_a, bmsOk), soc: x(d.bms_soc, bmsOk),
+    bms_tm: x(d.bms_tm, bmsOk), bms_t1: x(d.bms_t1, bmsOk), bms_t2: x(d.bms_t2, bmsOk),
+    cells: bmsOk ? lastCells : []
+  };
+  
+  buf.push(rec);
+  while (buf.length && buf[0].ms < Date.now() - KEEP_SEC * 1000) buf.shift();
+
+  pill('p-can', `CAN: Fardriver ${fdOk ? 'ok' : 'mati'} | BMS ${bmsOk ? 'ok' : 'mati'} | Precharge ${preOk ? 'ok' : 'mati'}`,
+       fdOk && bmsOk && preOk ? true : (fdOk || bmsOk || preOk ? undefined : false));
+  pill('p-ble', d.ble ? (d.fresh ? 'BLE Fardriver: terhubung' : 'BLE Fardriver: data basi') : 'BLE Fardriver: putus', !!(d.ble && d.fresh));
+
+  // Update Kartu Fardriver
+  setCard('c-spd', rec.spd, 1, 'km/h'); setCard('c-rpm', rec.rpm, 0);
+  setCard('c-v', rec.v, 1, 'V');        setCard('c-a', rec.a, 1, 'A');
+  setCard('c-tc', rec.tc, 0, '°C');     setCard('c-tm', rec.tm, 0, '°C');
+  $('c-gear').textContent = !live ? '-' : d.park ? 'P' : d.rev ? 'R' : rec.gear;
+  $('c-relay').textContent = rec.relay === null ? '-' : (RELAY[rec.relay] || '?');
+
+  // Update Kartu BMS
+  setCard('c-bms-v', rec.bms_v, 1, 'V'); setCard('c-bms-a', rec.bms_a, 1, 'A');
+  setCard('c-bms-soc', rec.soc, 0, '%'); setCard('c-bms-tm', rec.bms_tm, 0, '°C');
+  setCard('c-bms-t1', rec.bms_t1, 0, '°C'); setCard('c-bms-t2', rec.bms_t2, 0, '°C');
+
+  // Jika BMS mati, kosongkan grid sel (data sel datang terpisah tiap 3 detik)
+  if (!bmsOk && lastCells.length > 0) { lastCells = []; renderCells(); }
+
+  render();
+}
+
+// ---------- Koneksi MQTT ----------
+function connect() {
+  disconnect();
+  saveSettings();
+  const host = $('host').value.trim();
+  const topic = $('topic').value.trim() || 'fardriver';
+  if (!host) { $('msg').textContent = 'Isi host broker dulu.'; return; }
+
+  $('msg').textContent = 'Menghubungkan...';
+  client = mqtt.connect(`wss://${host}:${$('port').value.trim() || 8084}/mqtt`, {
+    username: $('user').value, password:$('pass').value,
+    clientId: 'web_' + Math.random().toString(16).slice(2, 10),
+    reconnectPeriod: 3000, connectTimeout: 8000, clean: true
+  });
+
+  client.on('connect', () => {
+    pill('p-broker', 'Broker: terhubung', true);
+    $('msg').textContent = '';
+    client.subscribe([`${topic}/telemetry`, `${topic}/cells`, `${topic}/status`]);
+  });
+  client.on('close', () => pill('p-broker', 'Broker: terputus', false));
+  client.on('error', e => { $('msg').textContent = 'Error: ' + e.message; });
+  client.on('message', (t, payload) => {
+    const s = payload.toString();
+    if (t.endsWith('/status')) {
+      pill('p-dev', s === 'online' ? 'ESP32: online' : 'ESP32: offline', s === 'online');
+    } else if (t.endsWith('/cells')) {
+      try { lastCells = JSON.parse(s).cells || []; renderCells(); } catch (e) { console.warn('JSON sel tidak valid', s); }
+    } else {
+      let d;
+      try { d = JSON.parse(s); } catch (e) { console.warn('JSON tidak valid', s); return; }
+      try { onData(d); } catch (e) { console.error('Error di onData:', e); $('msg').textContent = 'Error: ' + e.message; }
+    }
+  });
+}
+
+function disconnect() {
+  if (client) { client.end(true); client = null; }
+  pill('p-broker', 'Broker: terputus', false);
+}
+
+// ---------- Unduhan CSV Dinamis ----------
+function downloadCSV() {
+  if (!buf.length) { $('msg').textContent = 'Belum ada data.'; return; }
+  
+  // Header kolom statis
+  const cols = ['iso', 'spd', 'rpm', 'v', 'a', 'tc', 'tm', 'hv', 'gear', 'relay', 'bms_v', 'bms_a', 'soc', 'bms_tm', 'bms_t1', 'bms_t2'];
+  
+  // Mencari jumlah sel maksimal dari data yang ada untuk menyesuaikan jumlah kolom di CSV
+  let maxCells = 0;
+  buf.forEach(r => { if (r.cells.length > maxCells) maxCells = r.cells.length; });
+  for (let i = 1; i <= maxCells; i++) cols.push(`cell_${i}`);
+
+  // Pemetaan data
+  const rows = [cols.join(',')].concat(buf.map(r => {
+    return cols.map(c => {
+      if (c.startsWith('cell_')) {
+        const idx = parseInt(c.split('_')[1]) - 1;
+        return (r.cells && r.cells[idx] !== undefined) ? r.cells[idx] : '';
+      }
+      return r[c] ?? '';
+    }).join(',');
+  }));
+
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
+  a.download = 'telemetry_' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+$('btn-connect').onclick = connect;
+$('btn-disconnect').onclick = disconnect;
+$('btn-csv').onclick = downloadCSV;
+$('win').onchange = () => { saveSettings(); render(); };
+
+if ($('host').value &&$('user').value) connect();
+</script>
+</body>
+</html>
