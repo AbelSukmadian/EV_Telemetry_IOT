@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EV Telemetry Dashboard</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<h1>EV Telemetry Dashboard</h1>
+
+<nav class="tabs" role="tablist">
+  <button class="tab active" data-tab="live" role="tab">Live Telemetry</button>
+  <button class="tab" data-tab="hist" role="tab">Analitik &amp; Riwayat</button>
+</nav>
+
+<!-- ======================= TAB 1: LIVE ======================= -->
+<section id="tab-live">
+  <div class="row">
+    <span class="pill off" id="p-broker">Broker: terputus</span>
+    <span class="pill" id="p-dev">ESP32: -</span>
+    <span class="pill" id="p-jk">JK BMS: -</span>
+    <span class="pill" id="p-fd">Fardriver: -</span>
+    <span class="pill" id="p-gps">GPS: -</span>
+    <span class="pill" id="p-imu">Gyro: -</span>
+    <span class="pill" id="p-ds">DS18B20: -</span>
+    <span class="pill" id="p-rate">Rate: -</span>
+  </div>
+
+  <details open>
+    <summary>Koneksi &amp; Pengaturan</summary>
+    <div class="form">
+      <div><label for="host">Host broker (EMQX Cloud)</label><input id="host" placeholder="xxxxxxxx.emqxsl.com"></div>
+      <div><label for="port">Port WebSocket (TLS)</label><input id="port" value="8084"></div>
+      <div><label for="user">Username (subscribe-only)</label><input id="user" autocomplete="off"></div>
+      <div><label for="pass">Password</label><input id="pass" type="password" autocomplete="off"></div>
+      <div><label for="topic">Awalan topik</label><input id="topic" value="fardriver"></div>
+      <div><label for="win">Rentang grafik</label>
+        <select id="win">
+          <option value="60">1 menit</option>
+          <option value="300" selected>5 menit</option>
+          <option value="900">15 menit</option>
+        </select>
+      </div>
+      <div><label for="cmin">Batas min sel (V)</label><input id="cmin" value="3.0"></div>
+      <div><label for="cmax">Batas maks sel (V)</label><input id="cmax" value="4.2"></div>
+      <div><label for="dvwarn">ΔV waspada (mV)</label><input id="dvwarn" value="50"></div>
+      <div><label for="dvcrit">ΔV kritis (mV)</label><input id="dvcrit" value="100"></div>
+    </div>
+    <div class="row" style="margin-top:12px; margin-bottom:0">
+      <button id="btn-connect">Hubungkan</button>
+      <button id="btn-disconnect" class="secondary">Putuskan</button>
+      <span id="msg"></span>
+    </div>
+  </details>
+
+  <h2 class="section-title">Kendaraan &amp; Sensor</h2>
+  <div id="cards"></div>
+
+  <div class="chartbox full" style="margin-bottom:14px">
+    <h2>Tegangan 24 Sel Baterai (JK BMS)</h2>
+    <div class="cell-summary" id="cell-summary">Menunggu data sel...</div>
+    <div class="cells-grid" id="cells"></div>
+  </div>
+
+  <div class="charts">
+    <div class="chartbox"><h2>Kecepatan &amp; RPM</h2><div class="chartwrap"><canvas id="ch1"></canvas></div></div>
+    <div class="chartbox"><h2>Tegangan &amp; Arus: Inverter vs Baterai</h2><div class="chartwrap"><canvas id="ch2"></canvas></div></div>
+    <div class="chartbox"><h2>Orientasi Kendaraan (Gyro Roll / Pitch / Yaw)</h2><div class="chartwrap"><canvas id="ch4"></canvas></div></div>
+    <div class="chartbox"><h2>Akselerasi Linear (m/s²)</h2><div class="chartwrap"><canvas id="ch5"></canvas></div></div>
+    <div class="chartbox full"><h2>Profil Suhu: Penggerak, Baterai, DS18B20, Gyro</h2><div class="chartwrap"><canvas id="ch3"></canvas></div></div>
+  </div>
+</section>
+
+<!-- ======================= TAB 2: HISTORIS ======================= -->
+<section id="tab-hist" hidden>
+  <details open>
+    <summary>Sumber data</summary>
+    <div class="form">
+      <div><label for="api">URL backend API</label><input id="api" placeholder="http://localhost:8000"></div>
+      <div><label for="trip">Sesi perjalanan</label><select id="trip"><option value="">Rentang waktu manual</option></select></div>
+      <div><label for="t-start">Mulai (waktu lokal)</label><input id="t-start" type="datetime-local"></div>
+      <div><label for="t-end">Selesai (waktu lokal)</label><input id="t-end" type="datetime-local"></div>
+    </div>
+    <div class="row" style="margin-top:12px; margin-bottom:0">
+      <button id="btn-trips" class="secondary">Muat daftar sesi</button>
+      <button id="btn-load">Tampilkan</button>
+      <button id="btn-export" class="secondary">Unduh CSV</button>
+      <span id="hmsg"></span>
+    </div>
+  </details>
+
+  <h2 class="section-title">Ringkasan</h2>
+  <div class="cards">
+    <div class="card"><div class="k">Total jarak</div><div class="v" id="h-dist">-</div></div>
+    <div class="card"><div class="k">Konsumsi energi</div><div class="v" id="h-whkm">-</div><div class="sub" id="h-wh"></div></div>
+    <div class="card"><div class="k">Energi regeneratif</div><div class="v" id="h-regen">-</div></div>
+    <div class="card"><div class="k">ΔV sel maksimum</div><div class="v" id="h-dv">-</div><div class="sub" id="h-dvstat"></div></div>
+  </div>
+  <div class="chartbox full" style="margin-bottom:14px">
+    <h2>Analisis</h2>
+    <div class="analysis" id="h-analysis">Pilih sesi lalu tekan Tampilkan.</div>
+  </div>
+
+  <div class="charts">
+    <div class="chartbox"><h2>Kecepatan &amp; Daya</h2><div class="chartwrap"><canvas id="h1"></canvas></div></div>
+    <div class="chartbox"><h2>Suhu</h2><div class="chartwrap"><canvas id="h2"></canvas></div></div>
+    <div class="chartbox full"><h2>Tren cell imbalance (c_max − c_min)</h2><div class="chartwrap"><canvas id="h3"></canvas></div></div>
+  </div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

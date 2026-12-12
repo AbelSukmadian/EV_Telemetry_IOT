@@ -1,0 +1,383 @@
+const $ = id => document.getElementById(id);
+
+// ---------- Pengaturan tersimpan ----------
+const FIELDS = ['host', 'port', 'user', 'pass', 'topic', 'win', 'cmin', 'cmax', 'dvwarn', 'dvcrit', 'api'];
+try { FIELDS.forEach(k => { const v = localStorage.getItem('ev_' + k); if (v !== null) $(k).value = v; }); } catch (e) {}
+function saveSettings() { try { FIELDS.forEach(k => localStorage.setItem('ev_' + k, $(k).value)); } catch (e) {} }
+if (!$('api').value) $('api').value = location.protocol.startsWith('http') ? location.origin : 'http://localhost:8000';
+
+// ---------- Tab ----------
+document.querySelectorAll('.tab').forEach(btn => btn.onclick = () => {
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
+  $('tab-live').hidden = btn.dataset.tab !== 'live';
+  $('tab-hist').hidden = btn.dataset.tab !== 'hist';
+  if (btn.dataset.tab === 'hist' && $('trip').options.length <= 1) loadTrips();
+});
+
+// ---------- Chart.js ----------
+const css = getComputedStyle(document.documentElement);
+Chart.defaults.color = css.getPropertyValue('--muted').trim();
+Chart.defaults.borderColor = css.getPropertyValue('--border').trim();
+
+function makeChart(id, sets) {
+  const chart = new Chart($(id), {
+    type: 'line',
+    data: { labels: [], datasets: sets.map(s => ({
+      label: s.label, data: [], borderColor: s.color, backgroundColor: s.color,
+      yAxisID: s.axis || 'y', pointRadius: 0, borderWidth: 1.8, tension: 0.2, spanGaps: true })) },
+    options: {
+      animation: false, responsive: true, maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { labels: { boxWidth: 10 } } },
+      scales: {
+        x:  { ticks: { maxTicksLimit: 6 }, grid: { display: false } },
+        y:  { position: 'left',  grace: '10%', afterFit: sc => { sc.width = 48; } },
+        y1: { position: 'right', grace: '10%', afterFit: sc => { sc.width = 48; },
+              display: sets.some(s => s.axis === 'y1'), grid: { drawOnChartArea: false } }
+      }
+    }
+  });
+  chart.keys = sets.map(s => s.key);
+  return chart;
+}
+function fillChart(c, labels, rows) {
+  c.data.labels = labels;
+  c.keys.forEach((k, i) => { c.data.datasets[i].data = rows.map(r => r[k] ?? null); });
+  c.update('none');
+}
+
+// ======================= TAB 1: LIVE =======================
+const KEEP_SEC = 900;
+const buf = [];
+let client = null;
+let lastCells = [];
+
+const CARD_GROUPS = [
+  {
+    title: 'Penggerak & Inverter (Fardriver)', cls: 'grp-fd',
+    items: [
+      ['spd', 'Kecepatan', 1, 'km/h'], ['rpm', 'RPM', 0, ''], ['v', 'Tegangan Inverter', 1, 'V'],
+      ['a', 'Arus Inverter', 1, 'A'], ['pwr', 'Daya', 0, 'W'], ['gear', 'Gear', null, ''],
+      ['tm', 'Suhu Motor', 0, '°C'], ['tc', 'Suhu Controller', 0, '°C'],
+    ],
+  },
+  {
+    title: 'Baterai & Suhu (JK BMS / DS18B20)', cls: 'grp-bms',
+    items: [
+      ['bms_v', 'Tegangan JK BMS', 1, 'V'], ['bms_a', 'Arus JK BMS', 2, 'A'], ['bms_soc', 'SOC JK BMS', 0, '%'],
+      ['bms_rem_str', 'Sisa Kapasitas', null, 'Ah'], ['bms_bal_a', 'Arus Balance', 3, 'A'],
+      ['bms_tm', 'Suhu Mosfet BMS', 1, '°C'], ['bms_t1', 'Suhu BMS T1', 1, '°C'],
+      ['bms_t2', 'Suhu BMS T2', 1, '°C'], ['ds_t', 'Suhu DS18B20', 1, '°C'],
+      ['bms_sw', 'Saklar BMS (Chg / Dsg / Bal)', null, '', true],
+    ],
+  },
+  {
+    title: 'GPS & Navigasi (GY-NEO6MV2)', cls: 'grp-gps',
+    items: [
+      ['gps_spd', 'Kecepatan GPS', 1, 'km/h'], ['gps_sats', 'Satelit GPS', 0, 'sat'],
+      ['gps_alt', 'Altitude GPS', 1, 'm'],
+      ['lat', 'Latitude GPS', 6, '°', true], ['lon', 'Longitude GPS', 6, '°', true],
+    ],
+  },
+  {
+    title: 'Orientasi & IMU (Gyro SEN0386)', cls: 'grp-imu',
+    items: [
+      ['roll', 'Gyro Roll', 1, '°'], ['pitch', 'Gyro Pitch', 1, '°'], ['yaw', 'Gyro Yaw', 1, '°'],
+      ['imu_t', 'Suhu Gyro', 1, '°C'],
+      ['acc_xyz', 'Akselerasi (X / Y / Z)', null, 'm/s²', true],
+      ['gyro_xyz', 'Gyroscope (X / Y / Z)', null, '°/s', true],
+    ],
+  },
+];
+const CARDS = CARD_GROUPS.flatMap(g => g.items);
+$('cards').innerHTML = CARD_GROUPS.map(g => `
+  <div class="card-group">
+    <div class="card-group-title">${g.title}</div>
+    <div class="cards">${g.items.map(([id, k, , , wide]) =>
+      `<div class="card ${g.cls}${wide ? ' wide' : ''}"><div class="k">${k}</div><div class="v" id="c-${id}">-</div></div>`
+    ).join('')}</div>
+  </div>`).join('');
+
+function setCard(id, val, digits, unit) {
+  const el = $('c-' + id);
+  const html = (val === null || val === undefined) ? '-'
+    : (digits === null ? val : val.toFixed(digits)) + (unit ? `<span class="u"> ${unit}</span>` : '');
+  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+}
+function pill(id, text, state) {
+  const el = $(id);
+  el.textContent = text;
+  el.className = 'pill' + (state === true ? ' on' : state === false ? ' off' : '');
+}
+
+const charts = [
+  makeChart('ch1', [{ key: 'spd', label: 'Kecepatan (km/h)', color: '#2563eb' },
+                    { key: 'rpm', label: 'RPM', color: '#f59e0b', axis: 'y1' }]),
+  makeChart('ch2', [{ key: 'v', label: 'Inverter V', color: '#16a34a' },
+                    { key: 'bms_v', label: 'Baterai V (JK)', color: '#10b981' },
+                    { key: 'a', label: 'Inverter A', color: '#dc2626', axis: 'y1' },
+                    { key: 'bms_a', label: 'Baterai A (JK)', color: '#f43f5e', axis: 'y1' }]),
+  makeChart('ch3', [{ key: 'tm', label: 'Motor', color: '#ea580c' },
+                    { key: 'tc', label: 'Controller', color: '#a855f7' },
+                    { key: 'bms_tm', label: 'Mosfet BMS', color: '#8b5cf6' },
+                    { key: 'bms_t1', label: 'BMS T1', color: '#f97316' },
+                    { key: 'bms_t2', label: 'BMS T2', color: '#0ea5e9' },
+                    { key: 'ds_t', label: 'DS18B20', color: '#64748b' },
+                    { key: 'imu_t', label: 'Gyro SEN0386', color: '#14b8a6' }]),
+  makeChart('ch4', [{ key: 'roll', label: 'Roll (°)', color: '#2563eb' },
+                    { key: 'pitch', label: 'Pitch (°)', color: '#16a34a' },
+                    { key: 'yaw', label: 'Yaw (°)', color: '#f59e0b', axis: 'y1' }]),
+  makeChart('ch5', [{ key: 'ax', label: 'Acc X', color: '#dc2626' },
+                    { key: 'ay', label: 'Acc Y', color: '#16a34a' },
+                    { key: 'az', label: 'Acc Z', color: '#2563eb' }]),
+];
+
+let chartDirty = false;
+let lastChartDraw = 0;
+let lastMsgMs = 0;
+let emaDt = 0;
+
+function renderCharts() {
+  lastChartDraw = performance.now();
+  chartDirty = false;
+  const from = Date.now() - (+$('win').value) * 1000;
+  let view = buf.filter(r => r.ms >= from);
+  const step = Math.ceil(view.length / 300);
+  if (step > 1) view = view.filter((r, i) => i % step === 0);
+  const labels = view.map(r => r.t);
+  charts.forEach(c => fillChart(c, labels, view));
+}
+
+function scheduleCharts() {
+  if (chartDirty) return;
+  chartDirty = true;
+  const delay = Math.max(0, 300 - (performance.now() - lastChartDraw));
+  setTimeout(() => requestAnimationFrame(renderCharts), delay);
+}
+
+// 24 sel: hijau normal; kuning/merah jika di luar batas min/maks atau ΔV pack tinggi
+function renderCells() {
+  const box = $('cells'), sum = $('cell-summary');
+  if (!lastCells.length) { box.innerHTML = ''; sum.textContent = 'Menunggu data sel...'; sum.style.color = ''; return; }
+
+  const vmin = parseFloat($('cmin').value) || 3.0, vmax = parseFloat($('cmax').value) || 4.2;
+  const warn = parseFloat($('dvwarn').value) || 50, crit = parseFloat($('dvcrit').value) || 100;
+  const valid = lastCells.filter(mv => mv > 0);
+  const lo = Math.min(...valid), hi = Math.max(...valid), delta = hi - lo;
+
+  if (box.children.length !== lastCells.length) {
+    box.innerHTML = lastCells.map((_, i) => `<div class="cell-box"><div class="idx">Sel ${i + 1}</div><div class="val"></div></div>`).join('');
+  }
+  lastCells.forEach((mv, i) => {
+    const v = mv / 1000, el = box.children[i];
+    let cls = 'cell-box';
+    if (mv <= 0) cls += ' none';
+    else if (v < vmin || v > vmax) cls += ' bad';
+    else if ((mv === lo || mv === hi) && delta >= crit) cls += ' bad';
+    else if ((mv === lo || mv === hi) && delta >= warn) cls += ' warn';
+    el.className = cls;
+    el.querySelector('.val').textContent = mv > 0 ? v.toFixed(3) + ' V' : '-';
+  });
+  sum.textContent = `Min ${(lo / 1000).toFixed(3)} V | Maks ${(hi / 1000).toFixed(3)} V | ΔV ${delta} mV`;
+  sum.style.color = delta >= crit ? 'var(--bad)' : delta >= warn ? 'var(--warn)' : 'var(--ok)';
+}
+
+function onData(d) {
+  const fd = !!d.fd, jk = !!d.jk, gps = !!d.gps, gpsFix = !!d.gps_fix, imu = !!d.imu, ds = !!d.ds;
+  const x = (v, ok) => (ok && v !== undefined && v !== null) ? v : null;
+  const now = new Date();
+  const rec = {
+    ms: now.getTime(), t: now.toLocaleTimeString('id-ID', { hour12: false }),
+    spd: x(d.spd, fd), rpm: x(d.rpm, fd), v: x(d.v, fd), a: x(d.a, fd), pwr: x(d.pwr, fd),
+    gear: x(d.gear, fd), tm: x(d.tm, fd), tc: x(d.tc, fd),
+    bms_v: x(d.bms_v, jk), bms_a: x(d.bms_a, jk), bms_soc: x(d.bms_soc, jk),
+    bms_rem: x(d.bms_rem, jk), bms_cap: x(d.bms_cap, jk), bms_bal_a: x(d.bms_bal_a, jk),
+    bms_tm: x(d.bms_tm, jk), bms_t1: x(d.bms_t1, jk), bms_t2: x(d.bms_t2, jk),
+    gps_spd: x(d.gps_spd, gpsFix), lat: x(d.lat, gpsFix), lon: x(d.lon, gpsFix),
+    gps_alt: x(d.gps_alt, gpsFix), gps_sats: x(d.gps_sats, gps),
+    roll: x(d.roll, imu), pitch: x(d.pitch, imu), yaw: x(d.yaw, imu),
+    ax: x(d.ax, imu), ay: x(d.ay, imu), az: x(d.az, imu),
+    gx: x(d.gx, imu), gy: x(d.gy, imu), gz: x(d.gz, imu),
+    imu_t: x(d.imu_t, imu), ds_t: x(d.ds_t, ds),
+  };
+  rec.bms_rem_str = (jk && d.bms_rem != null)
+    ? (d.bms_cap > 0 ? `${d.bms_rem.toFixed(1)} / ${d.bms_cap.toFixed(0)}` : d.bms_rem.toFixed(1))
+    : null;
+  rec.bms_sw = jk
+    ? `Chg:${d.bms_chg ? 'ON' : 'OFF'} · Dsg:${d.bms_dsg ? 'ON' : 'OFF'} · Bal:${d.bms_bal ? 'ON' : 'OFF'}`
+    : null;
+  rec.acc_xyz = imu ? `${d.ax.toFixed(1)} / ${d.ay.toFixed(1)} / ${d.az.toFixed(1)}` : null;
+  rec.gyro_xyz = imu ? `${d.gx.toFixed(0)} / ${d.gy.toFixed(0)} / ${d.gz.toFixed(0)}` : null;
+  buf.push(rec);
+  while (buf.length && buf[0].ms < Date.now() - KEEP_SEC * 1000) buf.shift();
+
+  const src = (id, name, ok, extra) => pill(id, `${name}: ${ok ? (extra || 'aktif') : 'mati'}`, ok);
+  src('p-jk', 'JK BMS', jk); src('p-fd', 'Fardriver', fd);
+  if (gpsFix) pill('p-gps', `GPS: fix (${d.gps_sats ?? 0} sat)`, true);
+  else if (gps) pill('p-gps', `GPS: no fix (${d.gps_sats ?? 0} sat)`, null);
+  else pill('p-gps', 'GPS: mati', false);
+  src('p-imu', 'Gyro', imu); src('p-ds', 'DS18B20', ds);
+
+  CARDS.forEach(([id, , digits, unit]) => {
+    if (id === 'gear') return;
+    setCard(id, rec[id], digits, unit);
+  });
+  $('c-gear').textContent = !fd ? '-' : d.park ? 'P' : d.rev ? 'R' : rec.gear;
+
+  const nowMs = Date.now();
+  if (lastMsgMs > 0) {
+    const dt = nowMs - lastMsgMs;
+    emaDt = emaDt ? emaDt * 0.7 + dt * 0.3 : dt;
+    pill('p-rate', `Rate: ${(1000 / Math.max(1, emaDt)).toFixed(1)} Hz (${Math.round(emaDt)} ms)`, emaDt < 600);
+  }
+  lastMsgMs = nowMs;
+
+  if (!jk && lastCells.length) { lastCells = []; renderCells(); }
+  scheduleCharts();
+}
+
+function connect() {
+  disconnect();
+  const host = $('host').value.trim()
+    .replace(/^(mqtts?|wss?|https?):\/\//i, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '');
+  $('host').value = host;
+  const topic = ($('topic').value.trim() || 'fardriver').replace(/\/+$/, '');
+  $('topic').value = topic;
+  saveSettings();
+  if (!host) { $('msg').textContent = 'Isi host broker dulu.'; return; }
+  $('msg').textContent = 'Menghubungkan...';
+
+  client = mqtt.connect(`wss://${host}:${$('port').value.trim() || 8084}/mqtt`, {
+    username: $('user').value, password: $('pass').value,
+    clientId: 'web_' + Math.random().toString(16).slice(2, 10),
+    reconnectPeriod: 3000, connectTimeout: 8000, clean: true
+  });
+  client.on('connect', () => {
+    pill('p-broker', 'Broker: terhubung', true);
+    $('msg').textContent = '';
+    client.subscribe([`${topic}/telemetry`, `${topic}/cells`, `${topic}/status`]);
+  });
+  client.on('close', () => pill('p-broker', 'Broker: terputus', false));
+  client.on('error', e => { $('msg').textContent = 'Error: ' + e.message; });
+  client.on('message', (t, payload) => {
+    const s = payload.toString();
+    if (t.endsWith('/status')) {
+      pill('p-dev', s === 'online' ? 'ESP32: online' : 'ESP32: offline', s === 'online');
+    } else if (t.endsWith('/cells')) {
+      try { lastCells = JSON.parse(s).cells || []; renderCells(); } catch (e) { console.warn('JSON sel tidak valid', s); }
+    } else {
+      try { onData(JSON.parse(s)); } catch (e) { console.error(e); $('msg').textContent = 'Error: ' + e.message; }
+    }
+  });
+}
+function disconnect() {
+  if (client) { client.end(true); client = null; }
+  pill('p-broker', 'Broker: terputus', false);
+}
+
+$('btn-connect').onclick = connect;
+$('btn-disconnect').onclick = disconnect;
+$('win').onchange = () => { saveSettings(); renderCharts(); };
+['cmin', 'cmax', 'dvwarn', 'dvcrit'].forEach(k => $(k).onchange = () => { saveSettings(); renderCells(); });
+if ($('host').value && $('user').value) connect();
+
+// ======================= TAB 2: HISTORIS =======================
+const hcharts = [
+  makeChart('h1', [{ key: 'speed', label: 'Kecepatan (km/h)', color: '#2563eb' },
+                   { key: 'power', label: 'Daya (W)', color: '#dc2626', axis: 'y1' }]),
+  makeChart('h2', [{ key: 'mot_temp', label: 'Motor', color: '#ea580c' },
+                   { key: 'ctrl_temp', label: 'Controller', color: '#a855f7' },
+                   { key: 'bms_t_mosfet', label: 'Mosfet BMS', color: '#8b5cf6' },
+                   { key: 'ds_temp', label: 'DS18B20', color: '#64748b' }]),
+  makeChart('h3', [{ key: 'cell_max_mv', label: 'c_max (mV)', color: '#16a34a' },
+                   { key: 'cell_min_mv', label: 'c_min (mV)', color: '#0ea5e9' },
+                   { key: 'cell_delta_mv', label: 'ΔV (mV)', color: '#dc2626', axis: 'y1' }]),
+];
+
+const api = () => $('api').value.trim().replace(/\/$/, '');
+const fmtDate = s => new Date(s).toLocaleString('id-ID', { hour12: false });
+const localToIso = v => new Date(v).toISOString();
+
+async function getJson(path) {
+  const r = await fetch(api() + path);
+  if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 120)}`);
+  return r.json();
+}
+
+async function loadTrips() {
+  saveSettings();
+  $('hmsg').textContent = 'Memuat sesi...';
+  try {
+    const trips = await getJson('/api/trips');
+    $('trip').innerHTML = '<option value="">Rentang waktu manual</option>' + trips.map(t =>
+      `<option value="${t.trip_id}">#${t.trip_id} | ${fmtDate(t.started_at)} | ${t.distance_km.toFixed(1)} km</option>`).join('');
+    if (trips.length) $('trip').value = trips[0].trip_id;
+    $('hmsg').textContent = trips.length ? '' : 'Belum ada sesi perjalanan tersimpan.';
+  } catch (e) { $('hmsg').textContent = 'Gagal memuat sesi: ' + e.message; }
+}
+
+function queryString() {
+  const trip = $('trip').value;
+  if (trip) return `trip_id=${trip}`;
+  if (!$('t-start').value || !$('t-end').value) return null;
+  return `start=${encodeURIComponent(localToIso($('t-start').value))}&end=${encodeURIComponent(localToIso($('t-end').value))}`;
+}
+
+function showSummary(s, rows) {
+  const t = s && s.trip;
+  const dvMax = s ? s.cell_imbalance.max_delta_mv
+                  : Math.max(...rows.map(r => r.cell_delta_mv ?? 0));
+  $('h-dist').innerHTML = t ? `${t.distance_km.toFixed(2)}<span class="u"> km</span>` : '-';
+  $('h-whkm').innerHTML = t && t.wh_per_km != null ? `${t.wh_per_km.toFixed(1)}<span class="u"> Wh/km</span>` : '-';
+  $('h-wh').textContent = t ? `Total ${t.energy_wh.toFixed(0)} Wh` : '';
+  $('h-regen').innerHTML = t ? `${t.regen_wh.toFixed(1)}<span class="u"> Wh</span>` : '-';
+  $('h-dv').innerHTML = dvMax != null && isFinite(dvMax) ? `${dvMax}<span class="u"> mV</span>` : '-';
+  $('h-dvstat').textContent = s ? 'Status: ' + s.cell_imbalance.status : '';
+
+  if (!s) { $('h-analysis').textContent = 'Ringkasan energi dan analisis hanya tersedia untuk sesi perjalanan.'; return; }
+  const c = s.temperature.correlation_ext_vs, a = s.temperature.avg_c, m = s.temperature.max_c, im = s.cell_imbalance;
+  const f = (v, d = 2) => v == null ? '-' : v.toFixed(d);
+  const cls = im.status === 'critical' ? 'bad' : im.status === 'warning' ? 'warn' : 'ok';
+  $('h-analysis').innerHTML = `
+    <div>Cell imbalance: <b class="${cls}">${im.status}</b>, rata-rata ΔV ${f(im.avg_delta_mv, 1)} mV,
+      maks ${im.max_delta_mv ?? '-'} mV, ${f(im.pct_samples_over_warn, 1)}% sampel di atas ${im.warn_mv} mV.
+      Sel terlemah: ${im.weakest_cell ?? '-'}, sel tertinggi: ${im.strongest_cell ?? '-'}.</div>
+    <table>
+      <tr><td>Suhu</td><td>Rata-rata °C</td><td>Maks °C</td><td>Korelasi dengan DS18B20</td></tr>
+      <tr><td>Motor</td><td>${f(a.motor, 1)}</td><td>${f(m.motor, 1)}</td><td>${f(c.corr_motor)}</td></tr>
+      <tr><td>Controller</td><td>${f(a.controller, 1)}</td><td>${f(m.controller, 1)}</td><td>${f(c.corr_controller)}</td></tr>
+      <tr><td>Mosfet BMS</td><td>${f(a.bms_mosfet, 1)}</td><td>${f(m.bms_mosfet, 1)}</td><td>${f(c.corr_bms_mosfet)}</td></tr>
+      <tr><td>Eksternal (DS18B20)</td><td>${f(a.external, 1)}</td><td>-</td><td>-</td></tr>
+    </table>`;
+}
+
+async function loadHistory() {
+  saveSettings();
+  const qs = queryString();
+  if (!qs) { $('hmsg').textContent = 'Pilih sesi, atau isi rentang waktu mulai dan selesai.'; return; }
+  $('hmsg').textContent = 'Memuat data...';
+  try {
+    const trip = $('trip').value;
+    const [h, s] = await Promise.all([
+      getJson('/api/telemetry/history?' + qs),
+      trip ? getJson('/api/analytics/summary?trip_id=' + trip) : Promise.resolve(null),
+    ]);
+    const labels = h.rows.map(r => new Date(r.ts).toLocaleTimeString('id-ID', { hour12: false }));
+    hcharts.forEach(c => fillChart(c, labels, h.rows));
+    showSummary(s, h.rows);
+    $('hmsg').textContent = `${h.count} titik data (rata-rata per ${h.bucket_s} detik)`;
+  } catch (e) { $('hmsg').textContent = 'Gagal memuat: ' + e.message; }
+}
+
+$('btn-trips').onclick = loadTrips;
+$('btn-load').onclick = loadHistory;
+$('trip').onchange = () => { if ($('trip').value) loadHistory(); };
+$('btn-export').onclick = () => {
+  const qs = queryString();
+  if (!qs) { $('hmsg').textContent = 'Pilih sesi atau rentang waktu dulu.'; return; }
+  const a = document.createElement('a');
+  a.href = `${api()}/api/export/csv?${qs}`;
+  a.click();
+};
