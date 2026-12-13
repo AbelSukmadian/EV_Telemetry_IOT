@@ -1,17 +1,17 @@
 const $ = id => document.getElementById(id);
 
 // ---------- Pengaturan tersimpan ----------
-const FIELDS = ['host', 'port', 'user', 'pass', 'topic', 'win', 'cmin', 'cmax', 'dvwarn', 'dvcrit', 'api'];
-try { FIELDS.forEach(k => { const v = localStorage.getItem('ev_' + k); if (v !== null) $(k).value = v; }); } catch (e) {}
-function saveSettings() { try { FIELDS.forEach(k => localStorage.setItem('ev_' + k, $(k).value)); } catch (e) {} }
-if (!$('api').value) $('api').value = location.protocol.startsWith('http') ? location.origin : 'http://localhost:8000';
+const FIELDS = ['host', 'port', 'user', 'pass', 'topic', 'win', 'cmin', 'cmax', 'dvwarn', 'dvcrit', 'sb-url', 'sb-key', 'h-range'];
+try { FIELDS.forEach(k => { const v = localStorage.getItem('ev_' + k); if (v !== null && $(k)) $(k).value = v; }); } catch (e) {}
+function saveSettings() { try { FIELDS.forEach(k => { if ($(k)) localStorage.setItem('ev_' + k, $(k).value); }); } catch (e) {} }
+if (!$('sb-url').value) $('sb-url').value = 'https://sekuvljqdhvkxnesicws.supabase.co';
 
 // ---------- Tab ----------
 document.querySelectorAll('.tab').forEach(btn => btn.onclick = () => {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
   $('tab-live').hidden = btn.dataset.tab !== 'live';
   $('tab-hist').hidden = btn.dataset.tab !== 'hist';
-  if (btn.dataset.tab === 'hist' && $('trip').options.length <= 1) loadTrips();
+  if (btn.dataset.tab === 'hist' && $('sb-key').value && !lastHistRows.length) loadHistory();
 });
 
 // ---------- Chart.js ----------
@@ -283,101 +283,139 @@ $('win').onchange = () => { saveSettings(); renderCharts(); };
 ['cmin', 'cmax', 'dvwarn', 'dvcrit'].forEach(k => $(k).onchange = () => { saveSettings(); renderCells(); });
 if ($('host').value && $('user').value) connect();
 
-// ======================= TAB 2: HISTORIS =======================
+// ======================= TAB 2: HISTORIS (SUPABASE DIRECT) =======================
 const hcharts = [
   makeChart('h1', [{ key: 'speed', label: 'Kecepatan (km/h)', color: '#2563eb' },
                    { key: 'power', label: 'Daya (W)', color: '#dc2626', axis: 'y1' }]),
   makeChart('h2', [{ key: 'mot_temp', label: 'Motor', color: '#ea580c' },
                    { key: 'ctrl_temp', label: 'Controller', color: '#a855f7' },
                    { key: 'bms_t_mosfet', label: 'Mosfet BMS', color: '#8b5cf6' },
+                   { key: 'imu_temp', label: 'Gyro', color: '#14b8a6' },
                    { key: 'ds_temp', label: 'DS18B20', color: '#64748b' }]),
   makeChart('h3', [{ key: 'cell_max_mv', label: 'c_max (mV)', color: '#16a34a' },
                    { key: 'cell_min_mv', label: 'c_min (mV)', color: '#0ea5e9' },
                    { key: 'cell_delta_mv', label: 'ΔV (mV)', color: '#dc2626', axis: 'y1' }]),
 ];
 
-const api = () => $('api').value.trim().replace(/\/$/, '');
-const fmtDate = s => new Date(s).toLocaleString('id-ID', { hour12: false });
-const localToIso = v => new Date(v).toISOString();
+let lastHistRows = [];
 
-async function getJson(path) {
-  const r = await fetch(api() + path);
-  if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 120)}`);
-  return r.json();
+function getTimeRange() {
+  const mode = $('h-range').value;
+  if (mode === 'custom') {
+    if (!$('t-start').value || !$('t-end').value) return null;
+    return [new Date($('t-start').value).toISOString(), new Date($('t-end').value).toISOString()];
+  }
+  const end = new Date();
+  const start = new Date(end.getTime() - (+mode) * 60 * 1000);
+  return [start.toISOString(), end.toISOString()];
 }
 
-async function loadTrips() {
-  saveSettings();
-  $('hmsg').textContent = 'Memuat sesi...';
-  try {
-    const trips = await getJson('/api/trips');
-    $('trip').innerHTML = '<option value="">Rentang waktu manual</option>' + trips.map(t =>
-      `<option value="${t.trip_id}">#${t.trip_id} | ${fmtDate(t.started_at)} | ${t.distance_km.toFixed(1)} km</option>`).join('');
-    if (trips.length) $('trip').value = trips[0].trip_id;
-    $('hmsg').textContent = trips.length ? '' : 'Belum ada sesi perjalanan tersimpan.';
-  } catch (e) { $('hmsg').textContent = 'Gagal memuat sesi: ' + e.message; }
+function statsOf(rows, key) {
+  const vals = rows.map(r => r[key]).filter(v => typeof v === 'number' && isFinite(v));
+  if (!vals.length) return { avg: null, max: null };
+  return { avg: vals.reduce((a, b) => a + b, 0) / vals.length, max: Math.max(...vals) };
 }
 
-function queryString() {
-  const trip = $('trip').value;
-  if (trip) return `trip_id=${trip}`;
-  if (!$('t-start').value || !$('t-end').value) return null;
-  return `start=${encodeURIComponent(localToIso($('t-start').value))}&end=${encodeURIComponent(localToIso($('t-end').value))}`;
+function pearson(rows, k1, k2) {
+  const pts = rows.filter(r => typeof r[k1] === 'number' && typeof r[k2] === 'number');
+  if (pts.length < 3) return null;
+  const m1 = pts.reduce((s, r) => s + r[k1], 0) / pts.length;
+  const m2 = pts.reduce((s, r) => s + r[k2], 0) / pts.length;
+  let num = 0, d1 = 0, d2 = 0;
+  for (const r of pts) {
+    const a = r[k1] - m1, b = r[k2] - m2;
+    num += a * b; d1 += a * a; d2 += b * b;
+  }
+  return (d1 > 0 && d2 > 0) ? num / Math.sqrt(d1 * d2) : null;
 }
 
-function showSummary(s, rows) {
-  const t = s && s.trip;
-  const dvMax = s ? s.cell_imbalance.max_delta_mv
-                  : Math.max(...rows.map(r => r.cell_delta_mv ?? 0));
-  $('h-dist').innerHTML = t ? `${t.distance_km.toFixed(2)}<span class="u"> km</span>` : '-';
-  $('h-whkm').innerHTML = t && t.wh_per_km != null ? `${t.wh_per_km.toFixed(1)}<span class="u"> Wh/km</span>` : '-';
-  $('h-wh').textContent = t ? `Total ${t.energy_wh.toFixed(0)} Wh` : '';
-  $('h-regen').innerHTML = t ? `${t.regen_wh.toFixed(1)}<span class="u"> Wh</span>` : '-';
-  $('h-dv').innerHTML = dvMax != null && isFinite(dvMax) ? `${dvMax}<span class="u"> mV</span>` : '-';
-  $('h-dvstat').textContent = s ? 'Status: ' + s.cell_imbalance.status : '';
+function showSummary(rows) {
+  let km = 0, wh = 0, regen = 0;
+  for (let i = 1; i < rows.length; i++) {
+    const dt = Math.min(5, Math.max(0, (new Date(rows[i].ts) - new Date(rows[i - 1].ts)) / 1000));
+    const spd = rows[i].speed ?? rows[i].gps_spd ?? 0;
+    const pwr = rows[i].power ?? ((rows[i].bms_volt != null && rows[i].bms_cur != null) ? rows[i].bms_volt * rows[i].bms_cur : 0);
+    km += (spd * dt) / 3600;
+    if (pwr > 0) wh += (pwr * dt) / 3600;
+    else if (pwr < 0) regen += (-pwr * dt) / 3600;
+  }
+  const whKm = km > 0.05 ? (wh - regen) / km : null;
 
-  if (!s) { $('h-analysis').textContent = 'Ringkasan energi dan analisis hanya tersedia untuk sesi perjalanan.'; return; }
-  const c = s.temperature.correlation_ext_vs, a = s.temperature.avg_c, m = s.temperature.max_c, im = s.cell_imbalance;
+  const warnMv = parseFloat($('dvwarn').value) || 50;
+  const critMv = parseFloat($('dvcrit').value) || 100;
+  const dvs = rows.map(r => r.cell_delta_mv).filter(v => typeof v === 'number' && isFinite(v));
+  const avgDv = dvs.length ? dvs.reduce((a, b) => a + b, 0) / dvs.length : null;
+  const maxDv = dvs.length ? Math.max(...dvs) : null;
+  const pctWarn = dvs.length ? (100 * dvs.filter(v => v > warnMv).length) / dvs.length : null;
+  const dvStatus = maxDv == null ? 'no_data' : maxDv >= critMv ? 'critical' : maxDv >= warnMv ? 'warning' : 'ok';
+
+  $('h-dist').innerHTML = `${km.toFixed(2)}<span class="u"> km</span>`;
+  $('h-whkm').innerHTML = whKm != null ? `${whKm.toFixed(1)}<span class="u"> Wh/km</span>` : '-';
+  $('h-wh').textContent = `Total ${wh.toFixed(0)} Wh`;
+  $('h-regen').innerHTML = `${regen.toFixed(1)}<span class="u"> Wh</span>`;
+  $('h-dv').innerHTML = maxDv != null ? `${maxDv}<span class="u"> mV</span>` : '-';
+  $('h-dvstat').textContent = `Status: ${dvStatus}`;
+
+  const sMot = statsOf(rows, 'mot_temp'), sCtrl = statsOf(rows, 'ctrl_temp');
+  const sMos = statsOf(rows, 'bms_t_mosfet'), sImu = statsOf(rows, 'imu_temp'), sDs = statsOf(rows, 'ds_temp');
   const f = (v, d = 2) => v == null ? '-' : v.toFixed(d);
-  const cls = im.status === 'critical' ? 'bad' : im.status === 'warning' ? 'warn' : 'ok';
+  const cls = dvStatus === 'critical' ? 'bad' : dvStatus === 'warning' ? 'warn' : 'ok';
   $('h-analysis').innerHTML = `
-    <div>Cell imbalance: <b class="${cls}">${im.status}</b>, rata-rata ΔV ${f(im.avg_delta_mv, 1)} mV,
-      maks ${im.max_delta_mv ?? '-'} mV, ${f(im.pct_samples_over_warn, 1)}% sampel di atas ${im.warn_mv} mV.
-      Sel terlemah: ${im.weakest_cell ?? '-'}, sel tertinggi: ${im.strongest_cell ?? '-'}.</div>
+    <div>Cell imbalance: <b class="${cls}">${dvStatus}</b>, rata-rata ΔV ${f(avgDv, 1)} mV,
+      maks ${maxDv ?? '-'} mV, ${f(pctWarn, 1)}% sampel di atas ${warnMv} mV.</div>
     <table>
       <tr><td>Suhu</td><td>Rata-rata °C</td><td>Maks °C</td><td>Korelasi dengan DS18B20</td></tr>
-      <tr><td>Motor</td><td>${f(a.motor, 1)}</td><td>${f(m.motor, 1)}</td><td>${f(c.corr_motor)}</td></tr>
-      <tr><td>Controller</td><td>${f(a.controller, 1)}</td><td>${f(m.controller, 1)}</td><td>${f(c.corr_controller)}</td></tr>
-      <tr><td>Mosfet BMS</td><td>${f(a.bms_mosfet, 1)}</td><td>${f(m.bms_mosfet, 1)}</td><td>${f(c.corr_bms_mosfet)}</td></tr>
-      <tr><td>Eksternal (DS18B20)</td><td>${f(a.external, 1)}</td><td>-</td><td>-</td></tr>
+      <tr><td>Motor</td><td>${f(sMot.avg, 1)}</td><td>${f(sMot.max, 1)}</td><td>${f(pearson(rows, 'ds_temp', 'mot_temp'))}</td></tr>
+      <tr><td>Controller</td><td>${f(sCtrl.avg, 1)}</td><td>${f(sCtrl.max, 1)}</td><td>${f(pearson(rows, 'ds_temp', 'ctrl_temp'))}</td></tr>
+      <tr><td>Mosfet BMS</td><td>${f(sMos.avg, 1)}</td><td>${f(sMos.max, 1)}</td><td>${f(pearson(rows, 'ds_temp', 'bms_t_mosfet'))}</td></tr>
+      <tr><td>Gyro SEN0386</td><td>${f(sImu.avg, 1)}</td><td>${f(sImu.max, 1)}</td><td>${f(pearson(rows, 'ds_temp', 'imu_temp'))}</td></tr>
+      <tr><td>Eksternal (DS18B20)</td><td>${f(sDs.avg, 1)}</td><td>${f(sDs.max, 1)}</td><td>-</td></tr>
     </table>`;
 }
 
 async function loadHistory() {
   saveSettings();
-  const qs = queryString();
-  if (!qs) { $('hmsg').textContent = 'Pilih sesi, atau isi rentang waktu mulai dan selesai.'; return; }
-  $('hmsg').textContent = 'Memuat data...';
+  const sbUrl = $('sb-url').value.trim().replace(/\/$/, '');
+  const sbKey = $('sb-key').value.trim();
+  if (!sbUrl || !sbKey) { $('hmsg').textContent = 'Isi Supabase URL dan Anon/Publishable Key dulu.'; return; }
+  const range = getTimeRange();
+  if (!range) { $('hmsg').textContent = 'Isi rentang waktu mulai dan selesai.'; return; }
+
+  $('hmsg').textContent = 'Memuat data dari Supabase...';
   try {
-    const trip = $('trip').value;
-    const [h, s] = await Promise.all([
-      getJson('/api/telemetry/history?' + qs),
-      trip ? getJson('/api/analytics/summary?trip_id=' + trip) : Promise.resolve(null),
-    ]);
-    const labels = h.rows.map(r => new Date(r.ts).toLocaleTimeString('id-ID', { hour12: false }));
-    hcharts.forEach(c => fillChart(c, labels, h.rows));
-    showSummary(s, h.rows);
-    $('hmsg').textContent = `${h.count} titik data (rata-rata per ${h.bucket_s} detik)`;
-  } catch (e) { $('hmsg').textContent = 'Gagal memuat: ' + e.message; }
+    const [t0, t1] = range;
+    const url = `${sbUrl}/rest/v1/telemetry_logs?ts=gte.${encodeURIComponent(t0)}&ts=lte.${encodeURIComponent(t1)}&order=ts.asc&limit=5000`;
+    const r = await fetch(url, { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } });
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 140)}`);
+    const rows = await r.json();
+    lastHistRows = rows;
+    if (!rows.length) {
+      hcharts.forEach(c => fillChart(c, [], []));
+      $('h-analysis').textContent = 'Belum ada data pada rentang waktu ini.';
+      $('hmsg').textContent = '0 titik data ditemukan.';
+      return;
+    }
+    const step = Math.ceil(rows.length / 500);
+    const view = step > 1 ? rows.filter((_, i) => i % step === 0) : rows;
+    const labels = view.map(row => new Date(row.ts).toLocaleTimeString('id-ID', { hour12: false }));
+    hcharts.forEach(c => fillChart(c, labels, view));
+    showSummary(rows);
+    $('hmsg').textContent = `${rows.length} titik data dimuat langsung dari Supabase`;
+  } catch (e) {
+    $('hmsg').textContent = 'Gagal memuat dari Supabase: ' + e.message;
+  }
 }
 
-$('btn-trips').onclick = loadTrips;
 $('btn-load').onclick = loadHistory;
-$('trip').onchange = () => { if ($('trip').value) loadHistory(); };
+$('h-range').onchange = () => { saveSettings(); if ($('h-range').value !== 'custom') loadHistory(); };
 $('btn-export').onclick = () => {
-  const qs = queryString();
-  if (!qs) { $('hmsg').textContent = 'Pilih sesi atau rentang waktu dulu.'; return; }
+  if (!lastHistRows.length) { $('hmsg').textContent = 'Tekan Tampilkan Data dulu sebelum mengunduh CSV.'; return; }
+  const cols = Object.keys(lastHistRows[0]);
+  const csv = [cols.join(','), ...lastHistRows.map(r => cols.map(c => r[c] ?? '').join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
-  a.href = `${api()}/api/export/csv?${qs}`;
+  a.href = URL.createObjectURL(blob);
+  a.download = `ev_telemetry_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`;
   a.click();
+  URL.revokeObjectURL(a.href);
 };

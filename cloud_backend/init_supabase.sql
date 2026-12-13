@@ -75,3 +75,13 @@ CREATE INDEX IF NOT EXISTS cells_trip_ts_idx ON cell_voltage_logs (trip_id, ts D
 ALTER TABLE trips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE telemetry_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE cell_voltage_logs ENABLE ROW LEVEL SECURITY;
+
+-- Policy read-only untuk Dashboard Netlify (menggunakan Supabase anon/publishable key)
+DROP POLICY IF EXISTS "allow_anon_select_trips" ON trips;
+CREATE POLICY "allow_anon_select_trips" ON trips FOR SELECT TO anon USING (true);
+
+DROP POLICY IF EXISTS "allow_anon_select_telemetry" ON telemetry_logs;
+CREATE POLICY "allow_anon_select_telemetry" ON telemetry_logs FOR SELECT TO anon USING (true);
+
+DROP POLICY IF EXISTS "allow_anon_select_cells" ON cell_voltage_logs;
+CREATE POLICY "allow_anon_select_cells" ON cell_voltage_logs FOR SELECT TO anon USING (true);

@@ -76,16 +76,25 @@
 <!-- ======================= TAB 2: HISTORIS ======================= -->
 <section id="tab-hist" hidden>
   <details open>
-    <summary>Sumber data</summary>
+    <summary>Sumber data (Supabase Direct)</summary>
     <div class="form">
-      <div><label for="api">URL backend API</label><input id="api" placeholder="http://localhost:8000"></div>
-      <div><label for="trip">Sesi perjalanan</label><select id="trip"><option value="">Rentang waktu manual</option></select></div>
-      <div><label for="t-start">Mulai (waktu lokal)</label><input id="t-start" type="datetime-local"></div>
-      <div><label for="t-end">Selesai (waktu lokal)</label><input id="t-end" type="datetime-local"></div>
+      <div><label for="sb-url">Supabase Project URL</label><input id="sb-url" value="https://sekuvljqdhvkxnesicws.supabase.co" placeholder="https://xxxx.supabase.co"></div>
+      <div><label for="sb-key">Supabase Anon / Publishable Key</label><input id="sb-key" type="password" placeholder="eyJ... atau sb_publishable_..." autocomplete="off"></div>
+      <div><label for="h-range">Rentang cepat</label>
+        <select id="h-range">
+          <option value="15">15 menit terakhir</option>
+          <option value="60" selected>1 jam terakhir</option>
+          <option value="360">6 jam terakhir</option>
+          <option value="1440">24 jam terakhir</option>
+          <option value="10080">7 hari terakhir</option>
+          <option value="custom">Rentang waktu manual</option>
+        </select>
+      </div>
+      <div><label for="t-start">Mulai (jika manual)</label><input id="t-start" type="datetime-local"></div>
+      <div><label for="t-end">Selesai (jika manual)</label><input id="t-end" type="datetime-local"></div>
     </div>
     <div class="row" style="margin-top:12px; margin-bottom:0">
-      <button id="btn-trips" class="secondary">Muat daftar sesi</button>
-      <button id="btn-load">Tampilkan</button>
+      <button id="btn-load">Tampilkan Data</button>
       <button id="btn-export" class="secondary">Unduh CSV</button>
       <span id="hmsg"></span>
     </div>
@@ -100,7 +109,7 @@
   </div>
   <div class="chartbox full" style="margin-bottom:14px">
     <h2>Analisis</h2>
-    <div class="analysis" id="h-analysis">Pilih sesi lalu tekan Tampilkan.</div>
+    <div class="analysis" id="h-analysis">Isi Supabase Anon Key lalu tekan Tampilkan Data.</div>
   </div>
 
   <div class="charts">
