@@ -36,7 +36,10 @@ CELL_COLS = [f"c{i}" for i in range(1, 25)]
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.pool = await asyncpg.create_pool(config.DATABASE_URL, min_size=1, max_size=8)
+    pool_kwargs = {"min_size": 1, "max_size": 8, "statement_cache_size": 0}
+    if config.DB_SSL:
+        pool_kwargs["ssl"] = "require"
+    app.state.pool = await asyncpg.create_pool(config.DATABASE_URL, **pool_kwargs)
     task = asyncio.create_task(run_worker(app.state.pool))
     yield
     task.cancel()
@@ -121,7 +124,7 @@ async def history(start: Optional[datetime] = None, end: Optional[datetime] = No
         else:
             avgs = ", ".join(f"avg({c}) AS {c}" for c in NUM_COLS)
             rows = await conn.fetch(
-                f"""SELECT time_bucket(make_interval(secs => $3), ts) AS ts, {avgs},
+                f"""SELECT date_bin(make_interval(secs => $3), ts, TIMESTAMPTZ '2020-01-01 00:00:00+00') AS ts, {avgs},
                            max(gear) AS gear, bool_or(is_reverse) AS is_reverse, bool_or(is_parking) AS is_parking
                     FROM telemetry_logs WHERE ts BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1""",
                 t0, t1, float(bucket))
@@ -221,6 +224,8 @@ async def health():
     return {"status": "ok"}
 
 
-# Dashboard statis (di-mount dari ../web_dashboard oleh docker compose)
-if os.path.isdir("web"):
-    app.mount("/", StaticFiles(directory="web", html=True), name="web")
+# Dashboard statis (Docker mount di ./web, atau langsung ../web_dashboard saat run lokal)
+for _web_dir in ("web", os.path.join(os.path.dirname(__file__), "..", "web_dashboard")):
+    if os.path.isdir(_web_dir):
+        app.mount("/", StaticFiles(directory=_web_dir, html=True), name="web")
+        break

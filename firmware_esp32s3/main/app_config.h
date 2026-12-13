@@ -6,15 +6,16 @@
 
 // ---------- Pin hardware ----------
 #define USE_BLE_SWITCH 0 // 0 = BLE selalu ON, 1 = aktifkan saklar fisik GPIO 12
-#define PIN_BLE_SW     GPIO_NUM_12 // Saklar BLE (INPUT_PULLUP): LOW = BLE aktif, HIGH = BLE putus
-#define PIN_GYRO_RX    GPIO_NUM_4  // SEN0386 TX -> ESP32-S3 RX (UART2, 115200 bps)
-#define PIN_GYRO_TX    GPIO_NUM_5  // SEN0386 RX -> ESP32-S3 TX (UART2, 115200 bps)
-#define PIN_GPS_RX     GPIO_NUM_6  // GY-NEO6MV2 TX -> ESP32-S3 RX (UART1, 9600 bps)
-#define PIN_GPS_TX     GPIO_NUM_7  // GY-NEO6MV2 RX -> ESP32-S3 TX (UART1, 9600 bps)
-#define PIN_DS18B20    GPIO_NUM_11 // 1-Wire (RMT)
+#define PIN_BLE_SW                                                             \
+  GPIO_NUM_12 // Saklar BLE (INPUT_PULLUP): LOW = BLE aktif, HIGH = BLE putus
+#define PIN_GYRO_RX GPIO_NUM_5 // SEN0386 TX -> ESP32-S3 RX (UART2, 115200 bps)
+#define PIN_GYRO_TX GPIO_NUM_4 // SEN0386 RX -> ESP32-S3 TX (UART2, 115200 bps)
+#define PIN_GPS_RX GPIO_NUM_7  // GY-NEO6MV2 TX -> ESP32-S3 RX (UART1, 9600 bps)
+#define PIN_GPS_TX GPIO_NUM_6  // GY-NEO6MV2 RX -> ESP32-S3 TX (UART1, 9600 bps)
+#define PIN_DS18B20 GPIO_NUM_15 // 1-Wire (RMT)
 
-#define GPS_BAUD       9600
-#define GYRO_BAUD      115200
+#define GPS_BAUD 9600
+#define GYRO_BAUD 115200
 
 // ---------- WiFi & MQTT (EMQX Cloud) ----------
 #define WIFI_SSID "ITS-WIFI4"
@@ -39,7 +40,8 @@
 
 // ---------- Fardriver ----------
 #define FD_CTRL_MAC                                                            \
-  "" // dikosongkan karena MAC Fardriver berubah tiap boot; auto-detect via service 0xFFE0 & char 0xFFEC
+  "" // dikosongkan karena MAC Fardriver berubah tiap boot; auto-detect via
+     // service 0xFFE0 & char 0xFFEC
 #define FD_MOTOR_POLE_PAIRS 20
 #define FD_WHEEL_CIRC_M 1.416f
 

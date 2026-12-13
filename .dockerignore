@@ -1,0 +1,7 @@
+.git/
+.vscode/
+firmware_esp32s3/
+cloud_backend/.venv/
+cloud_backend/.env
+**/__pycache__/
+*.pyc

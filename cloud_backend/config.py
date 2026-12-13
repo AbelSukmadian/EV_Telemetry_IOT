@@ -1,4 +1,7 @@
 import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 
 def _f(name, default):
@@ -6,6 +9,8 @@ def _f(name, default):
 
 
 DATABASE_URL = os.environ["DATABASE_URL"]
+DB_SSL = os.getenv("DB_SSL", "true").lower() == "true"
+DB_WRITE_INTERVAL_S = _f("DB_WRITE_INTERVAL_S", "1.0")
 
 MQTT_HOST = os.environ["MQTT_HOST"]
 MQTT_PORT = int(os.getenv("MQTT_PORT", "8883"))

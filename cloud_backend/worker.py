@@ -67,8 +67,17 @@ def _val(d, key, ok, cast=float):
     return cast(v) if (ok and v is not None) else None
 
 
+_last_db_write = 0.0
+
+
 async def handle_telemetry(pool, trips, d):
+    global _last_db_write
     ts = datetime.now(timezone.utc)
+    now_s = ts.timestamp()
+    if config.DB_WRITE_INTERVAL_S > 0 and (now_s - _last_db_write) < config.DB_WRITE_INTERVAL_S:
+        return
+    _last_db_write = now_s
+
     fd, jk, gps, gps_fix, imu, ds = (bool(d.get(k)) for k in ("fd", "jk", "gps", "gps_fix", "imu", "ds"))
 
     cur = d.get("a", 0) or 0

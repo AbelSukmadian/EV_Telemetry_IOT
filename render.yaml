@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: ev-telemetry-iot
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_SSL
+        value: "true"
+      - key: DB_WRITE_INTERVAL_S
+        value: "1.0"
+      - key: MQTT_HOST
+        value: "zaec7100.ala.asia-southeast1.emqxsl.com"
+      - key: MQTT_PORT
+        value: "8883"
+      - key: MQTT_USER
+        value: "esp32-device"
+      - key: MQTT_PASSWORD
+        sync: false
+      - key: MQTT_TLS_INSECURE
+        value: "true"
+      - key: TOPIC_PREFIX
+        value: "fardriver"
+      - key: CORS_ORIGINS
+        value: "*"

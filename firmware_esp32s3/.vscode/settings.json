@@ -10,5 +10,5 @@
     "--compile-commands-dir=${workspaceFolder}/build"
   ],
   "idf.flashType": "UART",
-  "idf.port": "COM11"
+  "idf.port": "COM9"
 }
