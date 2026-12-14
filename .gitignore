@@ -6,3 +6,4 @@ managed_components/
 dependencies.lock
 __pycache__/
 .venv/
+.vscode/

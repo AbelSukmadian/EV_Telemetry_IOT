@@ -85,3 +85,9 @@ CREATE POLICY "allow_anon_select_telemetry" ON telemetry_logs FOR SELECT TO anon
 
 DROP POLICY IF EXISTS "allow_anon_select_cells" ON cell_voltage_logs;
 CREATE POLICY "allow_anon_select_cells" ON cell_voltage_logs FOR SELECT TO anon USING (true);
+
+-- Grant hak akses eksplisit untuk PostgREST (Supabase REST API)
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.trips, public.telemetry_logs, public.cell_voltage_logs TO anon, authenticated;
+GRANT ALL PRIVILEGES ON TABLE public.trips, public.telemetry_logs, public.cell_voltage_logs TO service_role;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
